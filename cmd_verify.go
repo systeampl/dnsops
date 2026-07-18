@@ -4,19 +4,22 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"dnsops/internal/verify"
 )
 
 func cmdVerify(args []string) {
-	args = normalizeFlagArgs(args, map[string]bool{"-f": true, "--resolver": true, "--interval": true, "--timeout": true, "--max-iterations": true})
+	args = normalizeFlagArgs(args, map[string]bool{"-f": true, "--resolver": true, "--html": true, "--otel-endpoint": true, "--interval": true, "--timeout": true, "--max-iterations": true})
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	file := fs.String("f", "", "path to dns spec YAML")
 	resolver := fs.String("resolver", defaultResolver(), "DNS resolver to query")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	yamlOut := fs.Bool("yaml", false, "emit YAML")
 	promOut := fs.Bool("prom", false, "emit Prometheus text format")
+	htmlOut := fs.String("html", "", "write HTML report to path")
+	otelEndpoint := fs.String("otel-endpoint", "", "export OTLP/HTTP metrics to endpoint, for example http://localhost:4318")
 	watch := fs.Bool("watch", false, "rerun the check until interrupted")
 	interval := fs.Duration("interval", 5*time.Second, "watch interval")
 	timeout := fs.Duration("timeout", 0, "maximum watch duration (0 = unlimited)")
@@ -24,7 +27,7 @@ func cmdVerify(args []string) {
 	untilOK := fs.Bool("until-ok", false, "in watch mode, stop automatically once the check is healthy")
 	_ = fs.Parse(args)
 	if *file == "" {
-		fatal("usage: dnsops verify -f dns.yaml [--resolver IP:PORT] [--json|--yaml|--prom] [--watch] [--interval 5s] [--timeout 1m] [--max-iterations 60] [--until-ok]")
+		fatal("usage: dnsops verify -f dns.yaml [--resolver IP:PORT] [--json|--yaml|--prom] [--html report.html] [--watch] [--interval 5s] [--timeout 1m] [--max-iterations 60] [--until-ok]")
 	}
 	watchCfg, err := normalizeWatchConfig(*watch, *untilOK, *interval, *timeout, *maxIterations)
 	if err != nil {
@@ -36,6 +39,12 @@ func cmdVerify(args []string) {
 	}
 	if format == outputProm && watchCfg.Enabled {
 		fatal("--prom is not supported with --watch")
+	}
+	if strings.TrimSpace(*htmlOut) != "" && watchCfg.Enabled {
+		fatal("--html is not supported with --watch")
+	}
+	if strings.TrimSpace(*otelEndpoint) != "" && watchCfg.Enabled {
+		fatal("--otel-endpoint is not supported with --watch")
 	}
 	spec, err := verify.Load(*file)
 	if err != nil {
@@ -65,6 +74,14 @@ func cmdVerify(args []string) {
 	}
 	report, err := runOnce()
 	if err != nil {
+		fatal(err.Error())
+	}
+	if strings.TrimSpace(*htmlOut) != "" {
+		if err := writeVerifyHTML(*htmlOut, report); err != nil {
+			fatal(err.Error())
+		}
+	}
+	if err := exportVerifyOTEL(*otelEndpoint, report); err != nil {
 		fatal(err.Error())
 	}
 	switch format {

@@ -44,11 +44,11 @@ type rdapNS struct {
 }
 
 type rdapEntity struct {
-	Roles       []string        `json:"roles"`
-	VCardArray  []any           `json:"vcardArray"`
-	PublicIDs   []rdapPublicID  `json:"publicIds"`
-	Handle      string          `json:"handle"`
-	Entities    []rdapEntity    `json:"entities"`
+	Roles      []string       `json:"roles"`
+	VCardArray []any          `json:"vcardArray"`
+	PublicIDs  []rdapPublicID `json:"publicIds"`
+	Handle     string         `json:"handle"`
+	Entities   []rdapEntity   `json:"entities"`
 }
 
 type rdapPublicID struct {

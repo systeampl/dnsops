@@ -64,6 +64,7 @@ dnsops verify -f dns.yaml
 dnsops verify -f dns.yaml --watch
 dnsops verify -f dns.yaml --yaml
 dnsops verify -f dns.yaml --prom
+dnsops verify -f dns.yaml --html dnsops-report.html
 dnsops expiry example.com example.org
 dnsops expiry --input domains.txt --yaml
 dnsops expiry --input domains.txt --prom
@@ -285,6 +286,7 @@ Current scope:
 - resolver-based verification with text or JSON output
 - optional YAML output via `--yaml`
 - Prometheus text output via `--prom`
+- HTML report output via `--html report.html`
 - supports `--watch`, `--interval`, and `--until-ok`
 - supports `--timeout` and `--max-iterations`
 
@@ -377,6 +379,7 @@ The tool currently supports:
 - `--json` on commands where machine-readable output is useful
 - `--yaml` on commands where human-readable structured output is useful
 - `--prom` on `verify`, `expiry`, and `dnssec` for textfile-exporter / scraping workflows
+- `--html report.html` on `verify` for CI artifacts and operational evidence
 
 Watch mode:
 - `propagate`, `compare`, and `verify` support `--watch`
@@ -394,6 +397,38 @@ Exit codes are intended to be CI-friendly:
 - non-zero for mismatches, failed checks, or operational errors
 
 Exact semantics vary slightly by command and may still evolve while the tool is in `v0.x`.
+
+## CI/CD examples
+
+GitHub Actions:
+
+```yaml
+- name: Verify DNS expected state
+  run: dnsops verify -f dns.yaml --html dnsops-report.html
+
+- name: Upload DNS report
+  uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: dnsops-report
+    path: dnsops-report.html
+```
+
+Prometheus textfile exporter:
+
+```bash
+dnsops verify -f dns.yaml --prom > /var/lib/node_exporter/textfile_collector/dnsops.prom
+```
+
+OpenTelemetry is available as a separate OTLP/HTTP metrics export, independent
+from stdout formats:
+
+```bash
+dnsops verify -f dns.yaml --otel-endpoint http://otel-collector:4318
+```
+
+If the endpoint is passed as `http://host:4318`, `dnsops` posts metrics to
+`http://host:4318/v1/metrics`. Passing the full `/v1/metrics` URL also works.
 
 ## Implementation notes
 
