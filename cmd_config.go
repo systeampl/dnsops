@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	"dnsops/internal/appconfig"
+	"github.com/systeampl/dnsops/internal/appconfig"
 )
 
 var (

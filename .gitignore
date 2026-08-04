@@ -1,3 +1,8 @@
+/dnsops
+/dist/
+/coverage.out
 .gocache/
 .gomodcache/
-dnsops
+*.out
+*.test
+.DS_Store

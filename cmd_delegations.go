@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/delegation"
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/delegation"
+	"github.com/systeampl/dnsops/internal/dnsquery"
 )
 
 func cmdDelegations(args []string) {
@@ -16,9 +16,14 @@ func cmdDelegations(args []string) {
 	fs := flag.NewFlagSet("delegations", flag.ExitOnError)
 	resolver := fs.String("resolver", defaultResolver(), "resolver used to discover the delegation")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	yamlOut := fs.Bool("yaml", false, "emit YAML")
 	_ = fs.Parse(args)
 	if len(fs.Args()) != 1 {
-		fatal("usage: dnsops delegations <zone> [--resolver IP:PORT] [--json]")
+		fatal("usage: dnsops delegations <zone> [--resolver IP:PORT] [--json|--yaml]")
+	}
+	format, err := resolveOutputFormat(*jsonOut, *yamlOut)
+	if err != nil {
+		fatal(err.Error())
 	}
 	zone := fs.Arg(0)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -28,8 +33,15 @@ func cmdDelegations(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	if *jsonOut {
+	if format == outputJSON {
 		printJSON(report)
+		if !delegationHealthy(report) {
+			exitCode(1)
+		}
+		return
+	}
+	if format == outputYAML {
+		printYAML(report)
 		if !delegationHealthy(report) {
 			exitCode(1)
 		}
@@ -107,15 +119,16 @@ func cmdDelegations(args []string) {
 			}
 		}
 	}
-	fmt.Printf("\nsummary: parent_matches_child=%v  child_ns_consistent=%v  soa_serial_consistent=%v  glue_consistent=%v  possible_lame=%v\n",
-		report.ParentMatchesChild, report.ChildNSConsistent, report.SOASerialConsistent, report.GlueConsistent, report.PossibleLame)
+	fmt.Printf("\nsummary: parent_delegation_consistent=%v  parent_matches_child=%v  child_ns_consistent=%v  soa_serial_consistent=%v  glue_consistent=%v  possible_lame=%v\n",
+		report.ParentDelegationConsistent, report.ParentMatchesChild, report.ChildNSConsistent, report.SOASerialConsistent, report.GlueConsistent, report.PossibleLame)
 	if !delegationHealthy(report) {
 		exitCode(1)
 	}
 }
 
 func delegationHealthy(report delegation.Report) bool {
-	return report.ParentMatchesChild &&
+	return report.ParentDelegationConsistent &&
+		report.ParentMatchesChild &&
 		report.ChildNSConsistent &&
 		report.SOASerialConsistent &&
 		report.GlueConsistent &&

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/dnssec"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnssec"
 )
 
 func cmdDNSSEC(args []string) {
@@ -30,15 +30,9 @@ func cmdDNSSEC(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	reports := make([]dnssec.Report, 0, len(domains))
-	hadErr := false
-	for _, domain := range domains {
+	reports := runTargets(domains, 10*time.Second, func(ctx context.Context, domain string) dnssec.Report {
 		report, err := dnssec.Run(ctx, *resolver, domain)
 		if err != nil {
-			hadErr = true
 			report = dnssec.Report{
 				Domain:   domain,
 				Resolver: dnsquery.NormalizeResolver(*resolver),
@@ -46,10 +40,13 @@ func cmdDNSSEC(args []string) {
 				Findings: []string{err.Error()},
 			}
 		}
+		return report
+	})
+	hadErr := false
+	for _, report := range reports {
 		if report.Status == "broken" || report.Status == "error" {
 			hadErr = true
 		}
-		reports = append(reports, report)
 	}
 	switch format {
 	case outputJSON:

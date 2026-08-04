@@ -3,16 +3,17 @@ package dnssec
 import (
 	"context"
 	"fmt"
-	"net"
 	"strings"
-	"time"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 
 	"github.com/miekg/dns"
 )
 
 type Report struct {
+	SchemaVersion    string   `json:"schema_version" yaml:"schema_version"`
 	Domain           string   `json:"domain" yaml:"domain"`
 	Resolver         string   `json:"resolver" yaml:"resolver"`
 	ParentZone       string   `json:"parent_zone,omitempty" yaml:"parent_zone,omitempty"`
@@ -45,6 +46,7 @@ func Run(ctx context.Context, resolver, domain string) (Report, error) {
 	}
 
 	report := Report{
+		SchemaVersion:    reportcontract.SchemaVersion,
 		Domain:           domain,
 		Resolver:         dnsquery.NormalizeResolver(resolver),
 		ParentZone:       parent,
@@ -62,8 +64,7 @@ func queryDNSKEY(ctx context.Context, resolver, domain string) (dnskeys []*dns.D
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), dns.TypeDNSKEY)
 	msg.SetEdns0(1232, true)
-	client := &dns.Client{Timeout: 5 * time.Second}
-	resp, _, err := client.ExchangeContext(ctx, msg, normalizeResolver(resolver))
+	resp, err := rawdns.Exchange(ctx, resolver, msg)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -90,8 +91,7 @@ func queryDS(ctx context.Context, resolver, domain string, dnskeys []*dns.DNSKEY
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(domain), dns.TypeDS)
 	msg.SetEdns0(1232, true)
-	client := &dns.Client{Timeout: 5 * time.Second}
-	resp, _, err := client.ExchangeContext(ctx, msg, normalizeResolver(resolver))
+	resp, err := rawdns.Exchange(ctx, resolver, msg)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -165,15 +165,4 @@ func parentZone(zone string) (string, error) {
 		return "", fmt.Errorf("domain %q has no parent zone", zone)
 	}
 	return strings.Join(parts[1:], "."), nil
-}
-
-func normalizeResolver(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return "1.1.1.1:53"
-	}
-	if _, _, err := net.SplitHostPort(addr); err == nil {
-		return addr
-	}
-	return net.JoinHostPort(addr, "53")
 }

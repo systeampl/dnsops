@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 func cmdLookup(args []string) {
@@ -44,23 +45,26 @@ func cmdLookup(args []string) {
 				return nil, err
 			}
 			return struct {
-				Name     string          `json:"name" yaml:"name"`
-				Type     string          `json:"type" yaml:"type"`
-				Resolver string          `json:"resolver" yaml:"resolver"`
-				Answers  []rawdns.Record `json:"answers" yaml:"answers"`
+				SchemaVersion string          `json:"schema_version" yaml:"schema_version"`
+				Name          string          `json:"name" yaml:"name"`
+				Type          string          `json:"type" yaml:"type"`
+				Resolver      string          `json:"resolver" yaml:"resolver"`
+				Answers       []rawdns.Record `json:"answers" yaml:"answers"`
 			}{
-				Name:     name,
-				Type:     rrType,
-				Resolver: rawdnsResolver(*resolver),
-				Answers:  records,
+				SchemaVersion: reportcontract.SchemaVersion,
+				Name:          name,
+				Type:          rrType,
+				Resolver:      rawdnsResolver(*resolver),
+				Answers:       records,
 			}, nil
 		}
 		render := func(payload any) {
 			report := payload.(struct {
-				Name     string          `json:"name" yaml:"name"`
-				Type     string          `json:"type" yaml:"type"`
-				Resolver string          `json:"resolver" yaml:"resolver"`
-				Answers  []rawdns.Record `json:"answers" yaml:"answers"`
+				SchemaVersion string          `json:"schema_version" yaml:"schema_version"`
+				Name          string          `json:"name" yaml:"name"`
+				Type          string          `json:"type" yaml:"type"`
+				Resolver      string          `json:"resolver" yaml:"resolver"`
+				Answers       []rawdns.Record `json:"answers" yaml:"answers"`
 			})
 			fmt.Printf("%s  %s\n", report.Name, report.Type)
 			fmt.Printf("resolver: %s\n\n", report.Resolver)
@@ -78,7 +82,7 @@ func cmdLookup(args []string) {
 				}
 				return watchIteration{
 					Result:  payload,
-					Healthy: false,
+					Healthy: true,
 					Render: func() {
 						render(payload)
 					},
@@ -127,7 +131,7 @@ func cmdLookup(args []string) {
 			}
 			return watchIteration{
 				Result:  report,
-				Healthy: false,
+				Healthy: true,
 				Render: func() {
 					render(report)
 				},

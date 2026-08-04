@@ -1,6 +1,15 @@
 # dnsops
 
+[![CI](https://github.com/systeampl/dnsops/actions/workflows/ci.yml/badge.svg)](https://github.com/systeampl/dnsops/actions/workflows/ci.yml)
+
 `dnsops` is a small DNS operations CLI for DevOps/SRE workflows.
+
+Part of [SysTeam Ops Tools](https://github.com/systeampl):
+[dnsops](https://github.com/systeampl/dnsops) ·
+[certops](https://github.com/systeampl/certops) ·
+[mailops](https://github.com/systeampl/mailops). The open-source tools are
+built by [SysTeam](https://systeam.pl), run standalone, and provide structured
+results designed for deep checks in [SysChecks](https://syschecks.com).
 
 It is intentionally read-only. The goal is to make DNS changes, propagation checks, mail-DNS sanity checks, delegation diagnostics, and domain-expiry checks easier to inspect from a terminal without relying on browser tools.
 
@@ -18,6 +27,7 @@ Implemented commands:
 - `verify`
 - `expiry`
 - `dnssec`
+- `version`
 
 The current tool is already beyond the original MVP sketch:
 - basic record lookups
@@ -71,6 +81,8 @@ dnsops expiry --input domains.txt --prom
 dnsops dnssec example.com
 dnsops dnssec --input domains.txt --json
 dnsops dnssec --input domains.txt --prom
+dnsops version --json
+dnsops --version --yaml
 ```
 
 Flags may be placed after positional arguments in the examples above; the CLI normalizes them before parsing.
@@ -113,6 +125,8 @@ Notes:
 - `profiles` adds custom resolver profiles on top of the built-in ones
 - `propagate_profiles` and `compare_profiles` act as defaults when `--resolvers` / `--profile` are not passed
 - `global` still means the union of all built-in and custom profiles
+- configuration parsing is strict: unknown keys, invalid resolver addresses,
+  and empty custom profiles fail closed instead of being silently ignored
 
 ## Command notes
 
@@ -167,16 +181,20 @@ Current scope:
   - retry
   - expire
   - min TTL
+- supports both `--json` and `--yaml`
 
 ### `delegations`
 
 Current scope:
 - discovers the parent zone
 - queries the parent nameservers for the child delegation NS set
+- requires the parent authoritative nameservers to agree on the delegation;
+  unreachable or divergent parent servers make the result unhealthy
 - queries the delegated child nameservers for the child apex NS set
 - checks whether child nameservers agree with each other
 - checks SOA serial consistency across child nameservers
 - checks whether in-bailiwick child nameservers appear to have parent-side glue
+- requires required glue to be visible from every checked parent nameserver
 - emits stronger possible-lame hints when delegated nameservers:
   - fail zone NS checks
   - fail SOA checks
@@ -187,11 +205,13 @@ Semantics:
 - `parent delegation` means what the parent zone delegates to the child
 - `child apex NS` means the majority child-NS answer at the apex
 - the command exits non-zero if:
+  - parent authoritative nameservers fail or disagree on the delegation
   - parent delegation and child apex NS differ
   - child nameservers disagree with each other
   - SOA serials disagree
   - required glue appears missing
   - a delegated nameserver looks possibly lame
+- supports both `--json` and `--yaml`
 
 Limitations:
 - parent-zone discovery is still naive and does not use the Public Suffix List
@@ -278,6 +298,7 @@ Notes:
 
 Current scope:
 - YAML file with `checks:`
+- strict YAML parsing; unknown fields and additional YAML documents are rejected
 - exact `values:` match
 - substring-based `contains:` match
 - regex-based `regex:` match
@@ -294,6 +315,8 @@ Important semantic detail:
 - every `contains:` fragment must match within the same returned record
 - fragments are not allowed to "spread" across multiple answers
 - `--until-ok` implies watch mode
+- when `zone` is set, `@` resolves to the zone apex and short names are made
+  relative to that zone; an explicit trailing dot keeps a name absolute
 
 Example `dns.yaml`:
 
@@ -390,13 +413,34 @@ Watch mode:
 - `--max-iterations` caps total watch iterations
 - with `--json --watch`, output is newline-delimited JSON (one object per iteration)
 - with `--yaml --watch`, output is newline-delimited YAML documents
+- bounded watch runs return success when their final iteration is healthy and
+  non-zero when the limit is reached in an unhealthy state
 - on an interactive terminal, raw watch mode redraws the same screen instead of appending snapshots, so live propagation checks feel closer to a dashboard than a scrolling log
 
 Exit codes are intended to be CI-friendly:
 - `0` for healthy / matching / successful checks
-- non-zero for mismatches, failed checks, or operational errors
+- `1` for an unhealthy result, mismatch, or failed policy check
+- `2` for invalid command usage, configuration, input, or a runtime error
 
 Exact semantics vary slightly by command and may still evolve while the tool is in `v0.x`.
+
+## Go integration contract
+
+The supported engine is available at
+`github.com/systeampl/dnsops/pkg/dnsops`. It exposes typed lookup, DNSSEC,
+expiry, propagation, authority, delegation, mail-DNS, and expected-state
+verification functions:
+
+```go
+report, err := dnsops.CheckDelegation(ctx, "1.1.1.1:53", "example.com")
+```
+
+Machine-readable reports carry `schema_version`. Consumers should validate it
+against `dnsops.SchemaVersion`, currently `dnsops.report.v1`. New fields may be
+added within that version; breaking changes increment its major component.
+Common finding severity constants are `info`, `warn`, `critical`, and `error`.
+Integration adapters belong in the consuming product, so the standalone tool
+and its public engine remain reusable.
 
 ## CI/CD examples
 
@@ -407,7 +451,7 @@ GitHub Actions:
   run: dnsops verify -f dns.yaml --html dnsops-report.html
 
 - name: Upload DNS report
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@v7
   if: always()
   with:
     name: dnsops-report
@@ -438,13 +482,44 @@ The repo intentionally uses two DNS access layers:
 
 That split keeps the common paths simple while allowing deeper diagnostics where resolver-level control is necessary.
 
+Both access layers support UDP-to-TCP fallback for truncated answers. Batch
+commands use bounded concurrency, preserve input ordering, and give each target
+its own deadline.
+
+## Build and release
+
+The supported minimum is Go 1.25; the preferred security-patched toolchain is
+recorded in `go.mod`.
+
+```bash
+go test ./...
+go build -o dnsops .
+./dnsops version
+```
+
+Tags matching `v*` produce Linux, macOS, and Windows archives for amd64 and
+arm64, plus a `checksums.txt` file. Release binaries expose the tag, commit,
+build date, Go version, OS, and architecture through `dnsops version --json`
+or `dnsops version --yaml`.
+
+The scheduled live workflow exercises public lookup and DNSSEC paths through
+the supported Go package. Run it locally with:
+
+```bash
+go test -tags=integration -v ./integration
+```
+
 ## Non-goals for now
 
 Not implemented yet:
 - full DNSSEC chain validation
 - deeper delegation analysis beyond the current glue / possible-lame hints
-- richer mail checks such as MTA-STS, DANE, or BIMI
+- full HTTPS MTA-STS policy validation and richer mail checks such as DANE or BIMI
 - provider API mutation
 - zone editing
 
 Those are natural next steps, but the current tool is intentionally read-only and focused on inspection and verification.
+
+## License
+
+Apache License 2.0. See [`LICENSE`](LICENSE).

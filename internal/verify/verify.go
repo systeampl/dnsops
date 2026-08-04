@@ -1,15 +1,19 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 
 	"gopkg.in/yaml.v3"
 )
@@ -32,29 +36,30 @@ type Check struct {
 }
 
 type CheckResult struct {
-	Name         string   `json:"name"`
-	Type         string   `json:"type"`
-	Actual       []string `json:"actual,omitempty"`
-	Expected     []string `json:"expected,omitempty"`
-	Contains     []string `json:"contains,omitempty"`
-	Regex        string   `json:"regex,omitempty"`
-	MustExist    bool     `json:"must_exist,omitempty"`
-	MustNotExist bool     `json:"must_not_exist,omitempty"`
-	MinTTL       uint32   `json:"min_ttl,omitempty"`
-	MaxTTL       uint32   `json:"max_ttl,omitempty"`
-	ActualTTLs   []uint32 `json:"actual_ttls,omitempty"`
-	OK           bool     `json:"ok"`
-	Error        string   `json:"error,omitempty"`
+	Name         string   `json:"name" yaml:"name"`
+	Type         string   `json:"type" yaml:"type"`
+	Actual       []string `json:"actual,omitempty" yaml:"actual,omitempty"`
+	Expected     []string `json:"expected,omitempty" yaml:"expected,omitempty"`
+	Contains     []string `json:"contains,omitempty" yaml:"contains,omitempty"`
+	Regex        string   `json:"regex,omitempty" yaml:"regex,omitempty"`
+	MustExist    bool     `json:"must_exist,omitempty" yaml:"must_exist,omitempty"`
+	MustNotExist bool     `json:"must_not_exist,omitempty" yaml:"must_not_exist,omitempty"`
+	MinTTL       uint32   `json:"min_ttl,omitempty" yaml:"min_ttl,omitempty"`
+	MaxTTL       uint32   `json:"max_ttl,omitempty" yaml:"max_ttl,omitempty"`
+	ActualTTLs   []uint32 `json:"actual_ttls,omitempty" yaml:"actual_ttls,omitempty"`
+	OK           bool     `json:"ok" yaml:"ok"`
+	Error        string   `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 type Report struct {
-	File     string        `json:"file"`
-	Resolver string        `json:"resolver"`
-	Zone     string        `json:"zone,omitempty"`
-	Results  []CheckResult `json:"results"`
-	Matched  int           `json:"matched"`
-	Total    int           `json:"total"`
-	Errors   int           `json:"errors"`
+	SchemaVersion string        `json:"schema_version" yaml:"schema_version"`
+	File          string        `json:"file" yaml:"file"`
+	Resolver      string        `json:"resolver" yaml:"resolver"`
+	Zone          string        `json:"zone,omitempty" yaml:"zone,omitempty"`
+	Results       []CheckResult `json:"results" yaml:"results"`
+	Matched       int           `json:"matched" yaml:"matched"`
+	Total         int           `json:"total" yaml:"total"`
+	Errors        int           `json:"errors" yaml:"errors"`
 }
 
 func Load(path string) (Spec, error) {
@@ -63,13 +68,26 @@ func Load(path string) (Spec, error) {
 		return Spec{}, err
 	}
 	var spec Spec
-	if err := yaml.Unmarshal(data, &spec); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&spec); err != nil {
+		return Spec{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return Spec{}, fmt.Errorf("spec must contain exactly one YAML document")
+		}
 		return Spec{}, err
 	}
 	if len(spec.Checks) == 0 {
 		return Spec{}, fmt.Errorf("spec has no checks")
 	}
-	for i, c := range spec.Checks {
+	spec.Zone = strings.TrimSuffix(strings.TrimSpace(spec.Zone), ".")
+	for i := range spec.Checks {
+		spec.Checks[i].Name = absoluteCheckName(spec.Checks[i].Name, spec.Zone)
+		spec.Checks[i].Type = strings.ToUpper(strings.TrimSpace(spec.Checks[i].Type))
+		c := spec.Checks[i]
 		if err := validateCheck(c); err != nil {
 			return Spec{}, fmt.Errorf("checks[%d]: %w", i, err)
 		}
@@ -79,49 +97,64 @@ func Load(path string) (Spec, error) {
 
 func Run(ctx context.Context, resolver, file string, spec Spec) Report {
 	report := Report{
-		File:     file,
-		Resolver: dnsquery.NormalizeResolver(resolver),
-		Zone:     spec.Zone,
-		Results:  make([]CheckResult, 0, len(spec.Checks)),
-		Total:    len(spec.Checks),
+		SchemaVersion: reportcontract.SchemaVersion,
+		File:          file,
+		Resolver:      dnsquery.NormalizeResolver(resolver),
+		Zone:          spec.Zone,
+		Results:       make([]CheckResult, len(spec.Checks)),
+		Total:         len(spec.Checks),
 	}
-	for _, chk := range spec.Checks {
-		row := CheckResult{
-			Name:         chk.Name,
-			Type:         strings.ToUpper(chk.Type),
-			Expected:     cloneAndSort(chk.Values),
-			Contains:     append([]string(nil), chk.Contains...),
-			Regex:        chk.Regex,
-			MustExist:    chk.MustExist,
-			MustNotExist: chk.MustNotExist,
-			MinTTL:       chk.MinTTL,
-			MaxTTL:       chk.MaxTTL,
-		}
-		res, err := rawdns.Query(ctx, resolver, chk.Name, chk.Type)
-		if err != nil {
-			if chk.MustNotExist && isNotFoundErr(err) {
-				row.OK = true
-				report.Matched++
-				report.Results = append(report.Results, row)
-				continue
-			}
-			row.Error = err.Error()
-			report.Errors++
-			report.Results = append(report.Results, row)
-			continue
-		}
-		row.Actual = recordValues(res)
-		row.ActualTTLs = recordTTLs(res)
-		if matchCheck(chk, res) {
-			row.OK = true
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i, chk := range spec.Checks {
+		wg.Add(1)
+		go func(i int, chk Check) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			report.Results[i] = runCheck(ctx, resolver, chk)
+		}(i, chk)
+	}
+	wg.Wait()
+	for _, row := range report.Results {
+		if row.OK {
 			report.Matched++
 		} else {
-			row.Error = mismatchMessage(chk, res)
 			report.Errors++
 		}
-		report.Results = append(report.Results, row)
 	}
 	return report
+}
+
+func runCheck(ctx context.Context, resolver string, chk Check) CheckResult {
+	row := CheckResult{
+		Name:         chk.Name,
+		Type:         strings.ToUpper(chk.Type),
+		Expected:     cloneAndSort(chk.Values),
+		Contains:     append([]string(nil), chk.Contains...),
+		Regex:        chk.Regex,
+		MustExist:    chk.MustExist,
+		MustNotExist: chk.MustNotExist,
+		MinTTL:       chk.MinTTL,
+		MaxTTL:       chk.MaxTTL,
+	}
+	res, err := rawdns.Query(ctx, resolver, chk.Name, chk.Type)
+	if err != nil {
+		if chk.MustNotExist && isNotFoundErr(err) {
+			row.OK = true
+			return row
+		}
+		row.Error = err.Error()
+		return row
+	}
+	row.Actual = recordValues(res)
+	row.ActualTTLs = recordTTLs(res)
+	if matchCheck(chk, res) {
+		row.OK = true
+	} else {
+		row.Error = mismatchMessage(chk, res)
+	}
+	return row
 }
 
 func validateCheck(c Check) error {
@@ -131,12 +164,20 @@ func validateCheck(c Check) error {
 	if strings.TrimSpace(c.Type) == "" {
 		return fmt.Errorf("type is required")
 	}
+	if !rawdns.SupportsType(c.Type) {
+		return fmt.Errorf("unsupported type %q", c.Type)
+	}
 	matchers := 0
 	if len(c.Values) > 0 {
 		matchers++
 	}
 	if len(c.Contains) > 0 {
 		matchers++
+		for _, fragment := range c.Contains {
+			if fragment == "" {
+				return fmt.Errorf("contains fragments must not be empty")
+			}
+		}
 	}
 	if strings.TrimSpace(c.Regex) != "" {
 		matchers++
@@ -168,7 +209,24 @@ func validateCheck(c Check) error {
 	if c.MinTTL > 0 && c.MaxTTL > 0 && c.MinTTL > c.MaxTTL {
 		return fmt.Errorf("min_ttl cannot be greater than max_ttl")
 	}
+	if c.MustNotExist && (c.MinTTL > 0 || c.MaxTTL > 0) {
+		return fmt.Errorf("TTL constraints cannot be used with must_not_exist")
+	}
 	return nil
+}
+
+func absoluteCheckName(name, zone string) string {
+	name = strings.TrimSpace(name)
+	if name == "@" {
+		return zone
+	}
+	if strings.HasSuffix(name, ".") {
+		return strings.TrimSuffix(name, ".")
+	}
+	if zone == "" || name == zone || strings.HasSuffix(strings.ToLower(name), "."+strings.ToLower(zone)) {
+		return name
+	}
+	return name + "." + zone
 }
 
 func matchCheck(c Check, actual []rawdns.Record) bool {

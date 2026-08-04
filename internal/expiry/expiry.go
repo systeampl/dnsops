@@ -5,10 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/miekg/dns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
+
+const maxRDAPResponseBytes = 4 << 20
 
 type Event struct {
 	Action string    `json:"action"`
@@ -16,15 +23,16 @@ type Event struct {
 }
 
 type Report struct {
-	Domain        string   `json:"domain"`
-	RDAPURL       string   `json:"rdap_url"`
-	Registrar     string   `json:"registrar,omitempty"`
-	Nameservers   []string `json:"nameservers,omitempty"`
-	Statuses      []string `json:"statuses,omitempty"`
-	ExpiresAt     string   `json:"expires_at,omitempty"`
-	DaysRemaining int      `json:"days_remaining,omitempty"`
-	Severity      string   `json:"severity,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	SchemaVersion string   `json:"schema_version" yaml:"schema_version"`
+	Domain        string   `json:"domain" yaml:"domain"`
+	RDAPURL       string   `json:"rdap_url" yaml:"rdap_url"`
+	Registrar     string   `json:"registrar,omitempty" yaml:"registrar,omitempty"`
+	Nameservers   []string `json:"nameservers,omitempty" yaml:"nameservers,omitempty"`
+	Statuses      []string `json:"statuses,omitempty" yaml:"statuses,omitempty"`
+	ExpiresAt     string   `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
+	DaysRemaining int      `json:"days_remaining" yaml:"days_remaining"`
+	Severity      string   `json:"severity,omitempty" yaml:"severity,omitempty"`
+	Error         string   `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
 type rdapResponse struct {
@@ -57,39 +65,51 @@ type rdapPublicID struct {
 }
 
 func Lookup(ctx context.Context, client *http.Client, domain string, warnDays, criticalDays int) (Report, error) {
-	domain = strings.TrimSuffix(strings.TrimSpace(domain), ".")
-	if domain == "" {
-		return Report{}, fmt.Errorf("domain is required")
+	if warnDays < 0 || criticalDays < 0 {
+		return Report{}, fmt.Errorf("expiry thresholds must be >= 0")
 	}
+	if criticalDays > warnDays {
+		return Report{}, fmt.Errorf("critical-days cannot be greater than warn-days")
+	}
+	inputDomain := strings.TrimSpace(domain)
+	domain, err := normalizeDomain(domain)
+	if err != nil {
+		return Report{Domain: inputDomain}, err
+	}
+	rdapURL := "https://rdap.org/domain/" + url.PathEscape(domain)
+	rep := Report{SchemaVersion: reportcontract.SchemaVersion, Domain: domain, RDAPURL: rdapURL}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	url := "https://rdap.org/domain/" + domain
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	client = secureHTTPClient(client)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rdapURL, nil)
 	if err != nil {
-		return Report{}, err
+		return rep, err
 	}
 	req.Header.Set("Accept", "application/rdap+json, application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return Report{}, err
+		return rep, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return Report{}, fmt.Errorf("rdap lookup failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return rep, fmt.Errorf("rdap lookup failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRDAPResponseBytes+1))
+	if err != nil {
+		return rep, err
+	}
+	if len(body) > maxRDAPResponseBytes {
+		return rep, fmt.Errorf("RDAP response exceeds %d bytes", maxRDAPResponseBytes)
 	}
 	var raw rdapResponse
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return Report{}, err
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return rep, err
 	}
-	rep := Report{
-		Domain:      domain,
-		RDAPURL:     url,
-		Registrar:   registrarName(raw.Entities),
-		Nameservers: nameserverNames(raw.Nameservers),
-		Statuses:    append([]string(nil), raw.Status...),
-	}
+	rep.Registrar = registrarName(raw.Entities)
+	rep.Nameservers = nameserverNames(raw.Nameservers)
+	rep.Statuses = append([]string(nil), raw.Status...)
 	expiresAt, ok := expirationDate(raw.Events)
 	if !ok {
 		return rep, fmt.Errorf("no expiration event in RDAP response")
@@ -100,17 +120,52 @@ func Lookup(ctx context.Context, client *http.Client, domain string, warnDays, c
 	return rep, nil
 }
 
+func normalizeDomain(domain string) (string, error) {
+	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if domain == "" {
+		return "", fmt.Errorf("domain is required")
+	}
+	for _, r := range domain {
+		if r > 127 {
+			return "", fmt.Errorf("invalid non-ASCII domain %q; use its punycode form", domain)
+		}
+	}
+	if _, ok := dns.IsDomainName(domain); !ok || strings.Contains(domain, "_") {
+		return "", fmt.Errorf("invalid domain %q", domain)
+	}
+	return domain, nil
+}
+
+func secureHTTPClient(client *http.Client) *http.Client {
+	clone := *client
+	prior := clone.CheckRedirect
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("refusing RDAP redirect to non-HTTPS URL %q", req.URL.String())
+		}
+		if prior != nil {
+			return prior(req, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &clone
+}
+
 func expirationDate(events []rdapEvent) (time.Time, bool) {
+	var latest time.Time
 	for _, ev := range events {
 		action := strings.ToLower(strings.TrimSpace(ev.Action))
 		if action != "expiration" && action != "expiry" && action != "expired" {
 			continue
 		}
-		if ts, err := time.Parse(time.RFC3339, ev.Date); err == nil {
-			return ts.UTC(), true
+		if ts, err := time.Parse(time.RFC3339, ev.Date); err == nil && ts.After(latest) {
+			latest = ts
 		}
 	}
-	return time.Time{}, false
+	return latest.UTC(), !latest.IsZero()
 }
 
 func nameserverNames(in []rdapNS) []string {
@@ -173,7 +228,7 @@ func vcardFN(vcard []any) string {
 }
 
 func daysRemaining(expiresAt, now time.Time) int {
-	return int(expiresAt.Sub(now).Hours() / 24)
+	return int(math.Floor(expiresAt.Sub(now).Hours() / 24))
 }
 
 func classify(days, warnDays, criticalDays int) string {

@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 
 	"github.com/miekg/dns"
 )
@@ -33,38 +34,39 @@ func cmdReverse(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
 	type report struct {
-		IP       string          `json:"ip" yaml:"ip"`
-		Name     string          `json:"name,omitempty" yaml:"name,omitempty"`
-		Resolver string          `json:"resolver" yaml:"resolver"`
-		Answers  []rawdns.Record `json:"answers,omitempty" yaml:"answers,omitempty"`
-		Error    string          `json:"error,omitempty" yaml:"error,omitempty"`
+		SchemaVersion string          `json:"schema_version" yaml:"schema_version"`
+		IP            string          `json:"ip" yaml:"ip"`
+		Name          string          `json:"name,omitempty" yaml:"name,omitempty"`
+		Resolver      string          `json:"resolver" yaml:"resolver"`
+		Answers       []rawdns.Record `json:"answers,omitempty" yaml:"answers,omitempty"`
+		Error         string          `json:"error,omitempty" yaml:"error,omitempty"`
 	}
-	reports := make([]report, 0, len(ips))
-	hadErr := false
-	for _, ip := range ips {
+	reports := runTargets(ips, 8*time.Second, func(ctx context.Context, ip string) report {
 		rep := report{
-			IP:       ip,
-			Resolver: dnsquery.NormalizeResolver(*resolver),
+			SchemaVersion: reportcontract.SchemaVersion,
+			IP:            ip,
+			Resolver:      dnsquery.NormalizeResolver(*resolver),
 		}
 		ptrName, err := reverseName(ip)
 		if err != nil {
 			rep.Error = err.Error()
-			hadErr = true
-			reports = append(reports, rep)
-			continue
+			return rep
 		}
 		rep.Name = ptrName
 		records, err := rawdns.Query(ctx, *resolver, ptrName, "PTR")
 		if err != nil {
 			rep.Error = err.Error()
-			hadErr = true
 		} else {
 			rep.Answers = records
 		}
-		reports = append(reports, rep)
+		return rep
+	})
+	hadErr := false
+	for _, report := range reports {
+		if report.Error != "" {
+			hadErr = true
+		}
 	}
 	switch format {
 	case outputJSON:

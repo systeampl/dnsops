@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/mailcheck"
+	"github.com/systeampl/dnsops/internal/mailcheck"
 )
 
 type multiString []string
@@ -44,17 +44,14 @@ func cmdMail(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-
-	reports := make([]mailcheck.Report, 0, len(domains))
+	reports := runTargets(domains, 12*time.Second, func(ctx context.Context, domain string) mailcheck.Report {
+		return mailcheck.Run(ctx, *resolver, domain, selectors)
+	})
 	hadErr := false
-	for _, domain := range domains {
-		report := mailcheck.Run(ctx, *resolver, domain, selectors)
+	for _, report := range reports {
 		if report.Errors > 0 {
 			hadErr = true
 		}
-		reports = append(reports, report)
 	}
 
 	switch format {

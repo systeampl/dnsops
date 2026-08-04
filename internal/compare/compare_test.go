@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
 )
 
 func TestRun(t *testing.T) {

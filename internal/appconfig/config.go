@@ -1,11 +1,15 @@
 package appconfig
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/systeampl/dnsops/internal/dnsaddr"
 
 	"gopkg.in/yaml.v3"
 )
@@ -45,7 +49,16 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return Config{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return Config{}, fmt.Errorf("configuration must contain exactly one YAML document")
+		}
 		return Config{}, err
 	}
 	if err := validate(cfg); err != nil {
@@ -59,6 +72,24 @@ func validate(cfg Config) error {
 	case "", "raw", "json", "yaml":
 	default:
 		return fmt.Errorf("output must be one of raw, json, yaml")
+	}
+	if strings.TrimSpace(cfg.Resolver) != "" {
+		if _, err := dnsaddr.Normalize(cfg.Resolver); err != nil {
+			return fmt.Errorf("resolver: %w", err)
+		}
+	}
+	for name, resolvers := range cfg.Profiles {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("profile name must not be empty")
+		}
+		if len(resolvers) == 0 {
+			return fmt.Errorf("profile %q has no resolvers", name)
+		}
+		for i, resolver := range resolvers {
+			if _, err := dnsaddr.Normalize(resolver); err != nil {
+				return fmt.Errorf("profile %q resolver[%d]: %w", name, i, err)
+			}
+		}
 	}
 	return nil
 }

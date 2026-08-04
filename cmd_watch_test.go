@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"dnsops/internal/authority"
-	"dnsops/internal/compare"
-	"dnsops/internal/propagation"
-	"dnsops/internal/verify"
+	"github.com/systeampl/dnsops/internal/authority"
+	"github.com/systeampl/dnsops/internal/compare"
+	"github.com/systeampl/dnsops/internal/propagation"
+	"github.com/systeampl/dnsops/internal/verify"
 )
 
 func TestNormalizeWatchConfig(t *testing.T) {
@@ -43,6 +43,9 @@ func TestHealthyPredicates(t *testing.T) {
 	if !compareHealthy(compare.Report{Healthy: 2, Total: 2}) {
 		t.Fatal("compareHealthy should pass when all match")
 	}
+	if compareHealthy(compare.Report{}) {
+		t.Fatal("compareHealthy should fail when no resolvers were checked")
+	}
 	if !authoritativeHealthy(authority.Report{AuthConsistent: true, HealthyAuth: 2, TotalAuth: 2, HealthyRec: 3, TotalRec: 3}) {
 		t.Fatal("authoritativeHealthy should require consistent/auth+rec healthy")
 	}
@@ -54,6 +57,21 @@ func TestHealthyPredicates(t *testing.T) {
 	}
 	if verifyHealthy(verify.Report{Errors: 1}) {
 		t.Fatal("verifyHealthy should fail with errors")
+	}
+}
+
+func TestWatchLoopFormatReturnsSuccessWhenFinalIterationIsHealthy(t *testing.T) {
+	cfg := watchConfig{Enabled: true, Interval: time.Millisecond, MaxIterations: 2}
+	calls := 0
+	err := watchLoopFormat(cfg, "test", outputJSON, func() (watchIteration, error) {
+		calls++
+		return watchIteration{Result: map[string]int{"iteration": calls}, Healthy: calls == 2, Render: func() {}}, nil
+	})
+	if err != nil {
+		t.Fatalf("healthy final iteration returned error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
 	}
 }
 

@@ -1,6 +1,9 @@
 package dnsquery
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestNormalizeResolver(t *testing.T) {
 	cases := map[string]string{
@@ -11,9 +14,17 @@ func TestNormalizeResolver(t *testing.T) {
 		"9.9.9.9:53   ": "9.9.9.9:53",
 	}
 	for in, want := range cases {
-		if got := normalizeResolver(in); got != want {
-			t.Fatalf("normalizeResolver(%q) = %q, want %q", in, got, want)
+		if got := NormalizeResolver(in); got != want {
+			t.Fatalf("NormalizeResolver(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestCanonicalValuesNormalizesDomainNames(t *testing.T) {
+	got := canonicalValues("CNAME", []string{"Target.Example.COM.", "a.example.com"})
+	want := []string{"a.example.com", "target.example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("canonicalValues() = %v, want %v", got, want)
 	}
 }
 

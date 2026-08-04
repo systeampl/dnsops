@@ -1,9 +1,11 @@
 package verify
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/rawdns"
 )
 
 func TestValidateCheck(t *testing.T) {
@@ -24,6 +26,43 @@ func TestValidateCheck(t *testing.T) {
 	}
 	if err := validateCheck(Check{Name: "a", Type: "A", MinTTL: 500, MaxTTL: 100}); err == nil {
 		t.Fatal("min_ttl > max_ttl should fail")
+	}
+	if err := validateCheck(Check{Name: "a", Type: "BOGUS", MustExist: true}); err == nil {
+		t.Fatal("unsupported record type should fail")
+	}
+	if err := validateCheck(Check{Name: "a", Type: "TXT", Contains: []string{""}}); err == nil {
+		t.Fatal("empty contains fragment should fail")
+	}
+	if err := validateCheck(Check{Name: "a", Type: "A", MustNotExist: true, MinTTL: 60}); err == nil {
+		t.Fatal("TTL constraint with must_not_exist should fail")
+	}
+}
+
+func TestLoadIsStrictAndExpandsRelativeNames(t *testing.T) {
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "valid.yaml")
+	valid := "zone: example.com\nchecks:\n  - name: www\n    type: a\n    must_exist: true\n  - name: '@'\n    type: MX\n    must_exist: true\n"
+	if err := os.WriteFile(validPath, []byte(valid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := Load(validPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Checks[0].Name != "www.example.com" || spec.Checks[0].Type != "A" {
+		t.Fatalf("relative check not normalized: %+v", spec.Checks[0])
+	}
+	if spec.Checks[1].Name != "example.com" {
+		t.Fatalf("apex check name = %q", spec.Checks[1].Name)
+	}
+
+	invalidPath := filepath.Join(dir, "invalid.yaml")
+	invalid := "checks:\n  - name: example.com\n    type: A\n    must_exist: true\n    must_exits: true\n"
+	if err := os.WriteFile(invalidPath, []byte(invalid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(invalidPath); err == nil {
+		t.Fatal("expected unknown field error")
 	}
 }
 

@@ -5,36 +5,39 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 type ResolverResult struct {
-	Resolver string   `json:"resolver"`
-	Values   []string `json:"values,omitempty"`
-	Error    string   `json:"error,omitempty"`
-	Matches  bool     `json:"matches"`
+	Resolver string   `json:"resolver" yaml:"resolver"`
+	Values   []string `json:"values,omitempty" yaml:"values,omitempty"`
+	Error    string   `json:"error,omitempty" yaml:"error,omitempty"`
+	Matches  bool     `json:"matches" yaml:"matches"`
 }
 
 type AuthorityResult struct {
-	Nameserver string   `json:"nameserver"`
-	Values     []string `json:"values,omitempty"`
-	Error      string   `json:"error,omitempty"`
-	Matches    bool     `json:"matches"`
+	Nameserver string   `json:"nameserver" yaml:"nameserver"`
+	Values     []string `json:"values,omitempty" yaml:"values,omitempty"`
+	Error      string   `json:"error,omitempty" yaml:"error,omitempty"`
+	Matches    bool     `json:"matches" yaml:"matches"`
 }
 
 type Report struct {
-	Name           string            `json:"name"`
-	Type           string            `json:"type"`
-	Zone           string            `json:"zone"`
-	Expected       []string          `json:"expected"`
-	AuthConsistent bool              `json:"auth_consistent"`
-	Authoritative  []AuthorityResult `json:"authoritative"`
-	Resolvers      []ResolverResult  `json:"resolvers"`
-	HealthyAuth    int               `json:"healthy_authoritative"`
-	TotalAuth      int               `json:"total_authoritative"`
-	HealthyRec     int               `json:"healthy_recursive"`
-	TotalRec       int               `json:"total_recursive"`
+	SchemaVersion  string            `json:"schema_version" yaml:"schema_version"`
+	Name           string            `json:"name" yaml:"name"`
+	Type           string            `json:"type" yaml:"type"`
+	Zone           string            `json:"zone" yaml:"zone"`
+	Expected       []string          `json:"expected" yaml:"expected"`
+	AuthConsistent bool              `json:"auth_consistent" yaml:"auth_consistent"`
+	Authoritative  []AuthorityResult `json:"authoritative" yaml:"authoritative"`
+	Resolvers      []ResolverResult  `json:"resolvers" yaml:"resolvers"`
+	HealthyAuth    int               `json:"healthy_authoritative" yaml:"healthy_authoritative"`
+	TotalAuth      int               `json:"total_authoritative" yaml:"total_authoritative"`
+	HealthyRec     int               `json:"healthy_recursive" yaml:"healthy_recursive"`
+	TotalRec       int               `json:"total_recursive" yaml:"total_recursive"`
 }
 
 func Run(ctx context.Context, discoveryResolver string, resolvers []string, name, rrType string) (Report, error) {
@@ -43,22 +46,34 @@ func Run(ctx context.Context, discoveryResolver string, resolvers []string, name
 		return Report{}, err
 	}
 	report := Report{
-		Name:      name,
-		Type:      strings.ToUpper(rrType),
-		Zone:      zone,
-		Resolvers: make([]ResolverResult, 0, len(resolvers)),
+		SchemaVersion: reportcontract.SchemaVersion,
+		Name:          name,
+		Type:          strings.ToUpper(rrType),
+		Zone:          zone,
+		Resolvers:     make([]ResolverResult, len(resolvers)),
+		Authoritative: make([]AuthorityResult, len(nss)),
 	}
+	var wg sync.WaitGroup
+	for i, ns := range nss {
+		wg.Add(1)
+		go func(i int, ns string) {
+			defer wg.Done()
+			res, err := dnsquery.Query(ctx, ns, name, rrType)
+			row := AuthorityResult{Nameserver: dnsquery.NormalizeResolver(ns)}
+			if err != nil {
+				row.Error = err.Error()
+			} else {
+				row.Values = res.Values
+			}
+			report.Authoritative[i] = row
+		}(i, ns)
+	}
+	wg.Wait()
 	successfulAuth := make([][]string, 0, len(nss))
-	for _, ns := range nss {
-		res, err := dnsquery.Query(ctx, ns, name, rrType)
-		row := AuthorityResult{Nameserver: dnsquery.NormalizeResolver(ns)}
-		if err != nil {
-			row.Error = err.Error()
-		} else {
-			row.Values = res.Values
-			successfulAuth = append(successfulAuth, res.Values)
+	for _, row := range report.Authoritative {
+		if row.Error == "" {
+			successfulAuth = append(successfulAuth, row.Values)
 		}
-		report.Authoritative = append(report.Authoritative, row)
 	}
 	report.Expected = majorityValues(successfulAuth)
 	report.AuthConsistent = authConsistent(successfulAuth, report.Expected)
@@ -69,19 +84,26 @@ func Run(ctx context.Context, discoveryResolver string, resolvers []string, name
 		}
 	}
 	report.TotalAuth = len(report.Authoritative)
-	for _, resolver := range resolvers {
-		res, err := dnsquery.Query(ctx, resolver, name, rrType)
-		row := ResolverResult{Resolver: dnsquery.NormalizeResolver(resolver)}
-		if err != nil {
-			row.Error = err.Error()
-		} else {
-			row.Values = res.Values
-			if slices.Equal(res.Values, report.Expected) {
-				row.Matches = true
-				report.HealthyRec++
+	for i, resolver := range resolvers {
+		wg.Add(1)
+		go func(i int, resolver string) {
+			defer wg.Done()
+			res, err := dnsquery.Query(ctx, resolver, name, rrType)
+			row := ResolverResult{Resolver: dnsquery.NormalizeResolver(resolver)}
+			if err != nil {
+				row.Error = err.Error()
+			} else {
+				row.Values = res.Values
+				row.Matches = slices.Equal(res.Values, report.Expected)
 			}
+			report.Resolvers[i] = row
+		}(i, resolver)
+	}
+	wg.Wait()
+	for _, row := range report.Resolvers {
+		if row.Matches {
+			report.HealthyRec++
 		}
-		report.Resolvers = append(report.Resolvers, row)
 	}
 	report.TotalRec = len(report.Resolvers)
 	return report, nil

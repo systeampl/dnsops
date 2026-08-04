@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 var query = dnsquery.Query
@@ -23,6 +24,7 @@ type DKIMRow struct {
 }
 
 type Report struct {
+	SchemaVersion       string    `json:"schema_version" yaml:"schema_version"`
 	Domain              string    `json:"domain" yaml:"domain"`
 	Resolver            string    `json:"resolver" yaml:"resolver"`
 	MX                  []string  `json:"mx,omitempty" yaml:"mx,omitempty"`
@@ -37,7 +39,7 @@ type Report struct {
 }
 
 func Run(ctx context.Context, resolver, domain string, selectors []string) Report {
-	report := Report{Domain: domain, Resolver: dnsquery.NormalizeResolver(resolver)}
+	report := Report{SchemaVersion: reportcontract.SchemaVersion, Domain: domain, Resolver: dnsquery.NormalizeResolver(resolver)}
 
 	mxRes, mxErr := query(ctx, resolver, domain, "MX")
 	if mxErr != nil {

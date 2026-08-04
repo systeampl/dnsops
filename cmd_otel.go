@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
-	"dnsops/internal/verify"
+	"github.com/systeampl/dnsops/internal/verify"
 )
 
 type otelPayload struct {
@@ -95,20 +98,34 @@ func otelMetricInt(name, description, unit string, labels map[string]string, val
 }
 
 func otelAttributes(labels map[string]string) []otelAttribute {
-	out := make([]otelAttribute, 0, len(labels))
+	keys := make([]string, 0, len(labels))
 	for key, value := range labels {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]otelAttribute, 0, len(keys))
+	for _, key := range keys {
+		value := labels[key]
 		out = append(out, otelAttribute{Key: key, Value: otelValue{StringValue: value}})
 	}
 	return out
 }
 
 func postOTLP(endpoint, service string, metrics []otelMetric) error {
+	return postOTLPWithClient(&http.Client{Timeout: 10 * time.Second}, endpoint, service, metrics)
+}
+
+func postOTLPWithClient(client *http.Client, endpoint, service string, metrics []otelMetric) error {
 	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	if !strings.HasSuffix(endpoint, "/v1/metrics") {
 		endpoint += "/v1/metrics"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("invalid OTLP endpoint %q", endpoint)
 	}
 	payload := otelPayload{ResourceMetrics: []otelResourceMetric{{
 		Resource: otelResource{Attributes: []otelAttribute{
@@ -128,12 +145,18 @@ func postOTLP(endpoint, service string, metrics []otelMetric) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := strings.TrimSpace(string(body))
+		if detail != "" {
+			return fmt.Errorf("otel export failed: %s: %s", resp.Status, detail)
+		}
 		return fmt.Errorf("otel export failed: %s", resp.Status)
 	}
 	return nil

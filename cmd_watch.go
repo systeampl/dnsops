@@ -7,10 +7,10 @@ import (
 	"os"
 	"time"
 
-	"dnsops/internal/authority"
-	"dnsops/internal/compare"
-	"dnsops/internal/propagation"
-	"dnsops/internal/verify"
+	"github.com/systeampl/dnsops/internal/authority"
+	"github.com/systeampl/dnsops/internal/compare"
+	"github.com/systeampl/dnsops/internal/propagation"
+	"github.com/systeampl/dnsops/internal/verify"
 )
 
 type watchConfig struct {
@@ -80,14 +80,6 @@ func normalizeWatchConfig(enabled, untilOK bool, interval, timeout time.Duration
 	}, nil
 }
 
-func watchLoop(cfg watchConfig, label string, jsonOut bool, run func() (watchIteration, error)) error {
-	format := outputRaw
-	if jsonOut {
-		format = outputJSON
-	}
-	return watchLoopFormat(cfg, label, format, run)
-}
-
 func watchLoopFormat(cfg watchConfig, label string, format outputFormat, run func() (watchIteration, error)) error {
 	live := format == outputRaw && ttyStdout()
 	start := time.Now()
@@ -140,12 +132,29 @@ func watchLoopFormat(cfg watchConfig, label string, format outputFormat, run fun
 			return nil
 		}
 		if cfg.MaxIterations > 0 && iteration >= cfg.MaxIterations {
+			if err == nil && step.Healthy {
+				return nil
+			}
 			return watchStopError{msg: fmt.Sprintf("watch stopped after %d iterations without reaching a healthy state", cfg.MaxIterations)}
 		}
-		if cfg.Timeout > 0 && time.Since(start) >= cfg.Timeout {
-			return watchStopError{msg: fmt.Sprintf("watch timed out after %s without reaching a healthy state", cfg.Timeout)}
+		sleepFor := cfg.Interval
+		if cfg.Timeout > 0 {
+			remaining := cfg.Timeout - time.Since(start)
+			if remaining <= 0 {
+				if err == nil && step.Healthy {
+					return nil
+				}
+				return watchStopError{msg: fmt.Sprintf("watch timed out after %s without reaching a healthy state", cfg.Timeout)}
+			}
+			if remaining < sleepFor {
+				time.Sleep(remaining)
+				if err == nil && step.Healthy {
+					return nil
+				}
+				return watchStopError{msg: fmt.Sprintf("watch timed out after %s without reaching a healthy state", cfg.Timeout)}
+			}
 		}
-		time.Sleep(cfg.Interval)
+		time.Sleep(sleepFor)
 	}
 }
 
@@ -173,11 +182,11 @@ func propagateHealthy(report propagation.Report) bool {
 }
 
 func compareHealthy(report compare.Report) bool {
-	return report.Healthy == report.Total
+	return report.Total > 0 && report.Healthy == report.Total
 }
 
 func authoritativeHealthy(report authority.Report) bool {
-	return report.AuthConsistent &&
+	return report.TotalAuth > 0 && report.TotalRec > 0 && report.AuthConsistent &&
 		report.HealthyAuth == report.TotalAuth &&
 		report.HealthyRec == report.TotalRec
 }

@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 func cmdCAA(args []string) {
@@ -29,29 +30,32 @@ func cmdCAA(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
 	type report struct {
-		Domain   string          `json:"domain" yaml:"domain"`
-		Resolver string          `json:"resolver" yaml:"resolver"`
-		Records  []rawdns.Record `json:"records,omitempty" yaml:"records,omitempty"`
-		Error    string          `json:"error,omitempty" yaml:"error,omitempty"`
+		SchemaVersion string          `json:"schema_version" yaml:"schema_version"`
+		Domain        string          `json:"domain" yaml:"domain"`
+		Resolver      string          `json:"resolver" yaml:"resolver"`
+		Records       []rawdns.Record `json:"records,omitempty" yaml:"records,omitempty"`
+		Error         string          `json:"error,omitempty" yaml:"error,omitempty"`
 	}
-	reports := make([]report, 0, len(domains))
-	hadErr := false
-	for _, domain := range domains {
+	reports := runTargets(domains, 8*time.Second, func(ctx context.Context, domain string) report {
 		records, err := rawdns.Query(ctx, *resolver, domain, "CAA")
 		rep := report{
-			Domain:   domain,
-			Resolver: dnsquery.NormalizeResolver(*resolver),
+			SchemaVersion: reportcontract.SchemaVersion,
+			Domain:        domain,
+			Resolver:      dnsquery.NormalizeResolver(*resolver),
 		}
 		if err != nil {
 			rep.Error = err.Error()
-			hadErr = true
 		} else {
 			rep.Records = records
 		}
-		reports = append(reports, rep)
+		return rep
+	})
+	hadErr := false
+	for _, report := range reports {
+		if report.Error != "" {
+			hadErr = true
+		}
 	}
 
 	switch format {

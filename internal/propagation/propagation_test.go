@@ -51,6 +51,13 @@ func TestResolversForProfiles(t *testing.T) {
 	}
 }
 
+func TestResolversForProfilesRejectsEmptyCustomProfile(t *testing.T) {
+	_, err := ResolversForProfilesWithCustom([]string{"empty"}, map[string][]string{"empty": {}})
+	if err == nil {
+		t.Fatal("expected empty custom profile error")
+	}
+}
+
 func TestResolversForProfilesGlobal(t *testing.T) {
 	global, err := ResolversForProfiles([]string{"global"})
 	if err != nil {

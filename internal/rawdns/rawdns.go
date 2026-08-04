@@ -3,36 +3,37 @@ package rawdns
 import (
 	"context"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/systeampl/dnsops/internal/dnsaddr"
 
 	"github.com/miekg/dns"
 )
 
 type Record struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-	TTL  uint32 `json:"ttl"`
-	Data string `json:"data"`
+	Name string `json:"name" yaml:"name"`
+	Type string `json:"type" yaml:"type"`
+	TTL  uint32 `json:"ttl" yaml:"ttl"`
+	Data string `json:"data" yaml:"data"`
 }
 
 type SOAResult struct {
-	Zone    string `json:"zone"`
-	TTL     uint32 `json:"ttl"`
-	NS      string `json:"ns"`
-	MBox    string `json:"mbox"`
-	Serial  uint32 `json:"serial"`
-	Refresh uint32 `json:"refresh"`
-	Retry   uint32 `json:"retry"`
-	Expire  uint32 `json:"expire"`
-	MinTTL  uint32 `json:"minttl"`
+	Zone    string `json:"zone" yaml:"zone"`
+	TTL     uint32 `json:"ttl" yaml:"ttl"`
+	NS      string `json:"ns" yaml:"ns"`
+	MBox    string `json:"mbox" yaml:"mbox"`
+	Serial  uint32 `json:"serial" yaml:"serial"`
+	Refresh uint32 `json:"refresh" yaml:"refresh"`
+	Retry   uint32 `json:"retry" yaml:"retry"`
+	Expire  uint32 `json:"expire" yaml:"expire"`
+	MinTTL  uint32 `json:"minttl" yaml:"minttl"`
 }
 
 type DelegationResult struct {
-	NS   []string            `json:"ns"`
-	Glue map[string][]string `json:"glue,omitempty"`
+	NS   []string            `json:"ns" yaml:"ns"`
+	Glue map[string][]string `json:"glue,omitempty" yaml:"glue,omitempty"`
 }
 
 func Query(ctx context.Context, resolver, name, rrType string) ([]Record, error) {
@@ -42,8 +43,7 @@ func Query(ctx context.Context, resolver, name, rrType string) ([]Record, error)
 	}
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(strings.TrimSpace(name)), qtype)
-	client := &dns.Client{Timeout: 5 * time.Second}
-	resp, _, err := client.ExchangeContext(ctx, msg, normalizeResolver(resolver))
+	resp, err := Exchange(ctx, resolver, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -62,8 +62,7 @@ func Query(ctx context.Context, resolver, name, rrType string) ([]Record, error)
 func LookupSOA(ctx context.Context, resolver, zone string) (SOAResult, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(strings.TrimSpace(zone)), dns.TypeSOA)
-	client := &dns.Client{Timeout: 5 * time.Second}
-	resp, _, err := client.ExchangeContext(ctx, msg, normalizeResolver(resolver))
+	resp, err := Exchange(ctx, resolver, msg)
 	if err != nil {
 		return SOAResult{}, err
 	}
@@ -91,8 +90,7 @@ func LookupSOA(ctx context.Context, resolver, zone string) (SOAResult, error) {
 func LookupDelegation(ctx context.Context, resolver, zone string) (DelegationResult, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(strings.TrimSpace(zone)), dns.TypeNS)
-	client := &dns.Client{Timeout: 5 * time.Second}
-	resp, _, err := client.ExchangeContext(ctx, msg, normalizeResolver(resolver))
+	resp, err := Exchange(ctx, resolver, msg)
 	if err != nil {
 		return DelegationResult{}, err
 	}
@@ -129,21 +127,51 @@ func parseType(rrType string) (uint16, error) {
 	}
 }
 
-func normalizeResolver(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return "1.1.1.1:53"
+func SupportsType(rrType string) bool {
+	_, err := parseType(rrType)
+	return err == nil
+}
+
+// Exchange sends a DNS message over UDP and retries it over TCP when the
+// response is truncated. This is required for large TXT, DNSKEY, and
+// delegation answers that do not fit in a UDP response.
+func Exchange(ctx context.Context, resolver string, msg *dns.Msg) (*dns.Msg, error) {
+	addr, err := dnsaddr.Normalize(resolver)
+	if err != nil {
+		return nil, err
 	}
-	if _, _, err := net.SplitHostPort(addr); err == nil {
-		return addr
+	return exchangeWithFallback(func(network string) (*dns.Msg, error) {
+		client := &dns.Client{Net: network, Timeout: 5 * time.Second}
+		resp, _, err := client.ExchangeContext(ctx, msg, addr)
+		return resp, err
+	})
+}
+
+func exchangeWithFallback(exchange func(network string) (*dns.Msg, error)) (*dns.Msg, error) {
+	resp, err := exchange("udp")
+	if err != nil {
+		return nil, err
 	}
-	return net.JoinHostPort(addr, "53")
+	if resp == nil {
+		return nil, fmt.Errorf("empty DNS response")
+	}
+	if !resp.Truncated {
+		return resp, nil
+	}
+	resp, err = exchange("tcp")
+	if err != nil {
+		return nil, fmt.Errorf("truncated UDP response; TCP retry failed: %w", err)
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("empty DNS response after TCP retry")
+	}
+	return resp, nil
 }
 
 func toRecord(rr dns.RR) (Record, bool) {
 	h := rr.Header()
 	rec := Record{
-		Name: strings.TrimSuffix(h.Name, "."),
+		Name: strings.ToLower(strings.TrimSuffix(h.Name, ".")),
 		Type: dns.TypeToString[h.Rrtype],
 		TTL:  h.Ttl,
 	}
@@ -153,19 +181,19 @@ func toRecord(rr dns.RR) (Record, bool) {
 	case *dns.AAAA:
 		rec.Data = v.AAAA.String()
 	case *dns.CNAME:
-		rec.Data = strings.TrimSuffix(v.Target, ".")
+		rec.Data = strings.ToLower(strings.TrimSuffix(v.Target, "."))
 	case *dns.PTR:
-		rec.Data = strings.TrimSuffix(v.Ptr, ".")
+		rec.Data = strings.ToLower(strings.TrimSuffix(v.Ptr, "."))
 	case *dns.MX:
-		rec.Data = fmt.Sprintf("%d %s", v.Preference, strings.TrimSuffix(v.Mx, "."))
+		rec.Data = fmt.Sprintf("%d %s", v.Preference, strings.ToLower(strings.TrimSuffix(v.Mx, ".")))
 	case *dns.NS:
-		rec.Data = strings.TrimSuffix(v.Ns, ".")
+		rec.Data = strings.ToLower(strings.TrimSuffix(v.Ns, "."))
 	case *dns.TXT:
 		rec.Data = strings.Join(v.Txt, "")
 	case *dns.CAA:
 		rec.Data = fmt.Sprintf("%d %s %q", v.Flag, strings.ToLower(v.Tag), v.Value)
 	case *dns.SOA:
-		rec.Data = fmt.Sprintf("%s %s serial=%d", strings.TrimSuffix(v.Ns, "."), strings.TrimSuffix(v.Mbox, "."), v.Serial)
+		rec.Data = fmt.Sprintf("%s %s serial=%d", strings.ToLower(strings.TrimSuffix(v.Ns, ".")), strings.ToLower(strings.TrimSuffix(v.Mbox, ".")), v.Serial)
 	default:
 		return Record{}, false
 	}

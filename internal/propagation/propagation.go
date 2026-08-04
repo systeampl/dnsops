@@ -9,7 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 var DefaultResolvers = []string{
@@ -71,13 +72,14 @@ type ResolverResult struct {
 }
 
 type Report struct {
-	Name        string           `json:"name" yaml:"name"`
-	Type        string           `json:"type" yaml:"type"`
-	Expected    []string         `json:"expected" yaml:"expected"`
-	HasMajority bool             `json:"has_majority" yaml:"has_majority"`
-	Resolvers   []ResolverResult `json:"resolvers" yaml:"resolvers"`
-	Healthy     int              `json:"healthy" yaml:"healthy"`
-	Total       int              `json:"total" yaml:"total"`
+	SchemaVersion string           `json:"schema_version" yaml:"schema_version"`
+	Name          string           `json:"name" yaml:"name"`
+	Type          string           `json:"type" yaml:"type"`
+	Expected      []string         `json:"expected" yaml:"expected"`
+	HasMajority   bool             `json:"has_majority" yaml:"has_majority"`
+	Resolvers     []ResolverResult `json:"resolvers" yaml:"resolvers"`
+	Healthy       int              `json:"healthy" yaml:"healthy"`
+	Total         int              `json:"total" yaml:"total"`
 }
 
 func Run(ctx context.Context, resolvers []string, name, rrType string) Report {
@@ -109,13 +111,14 @@ func Run(ctx context.Context, resolvers []string, name, rrType string) Report {
 		}
 	}
 	return Report{
-		Name:        name,
-		Type:        rrType,
-		Expected:    expected,
-		HasMajority: hasMajority,
-		Resolvers:   out,
-		Healthy:     healthy,
-		Total:       len(out),
+		SchemaVersion: reportcontract.SchemaVersion,
+		Name:          strings.TrimSpace(name),
+		Type:          strings.ToUpper(strings.TrimSpace(rrType)),
+		Expected:      expected,
+		HasMajority:   hasMajority,
+		Resolvers:     out,
+		Healthy:       healthy,
+		Total:         len(out),
 	}
 }
 
@@ -223,6 +226,9 @@ func ResolversForProfilesWithCustom(profiles []string, custom map[string][]strin
 			return nil, fmt.Errorf("unknown resolver profile %q (available: %s)", profile, strings.Join(AvailableProfilesWithCustom(custom), ", "))
 		}
 		add(list)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("selected resolver profiles contain no resolvers")
 	}
 	return out, nil
 }

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/authority"
-	"dnsops/internal/compare"
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/propagation"
+	"github.com/systeampl/dnsops/internal/authority"
+	"github.com/systeampl/dnsops/internal/compare"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/propagation"
 )
 
 func cmdCompare(args []string) {
@@ -45,6 +45,9 @@ func cmdCompare(args []string) {
 	cfg := currentConfig()
 	if strings.TrimSpace(*resolverList) != "" {
 		resolvers = splitCSV(*resolverList)
+		if len(resolvers) == 0 {
+			fatal("--resolvers must contain at least one resolver")
+		}
 	} else if len(profiles) > 0 {
 		resolvers, err = propagation.ResolversForProfilesWithCustom(profiles, cfg.Profiles)
 		if err != nil {

@@ -3,28 +3,31 @@ package compare
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 type queryFunc func(ctx context.Context, resolverAddr, name, rrType string) (dnsquery.Result, error)
 
 type ResolverResult struct {
-	Resolver string   `json:"resolver"`
-	Values   []string `json:"values,omitempty"`
-	Error    string   `json:"error,omitempty"`
-	Matches  bool     `json:"matches"`
+	Resolver string   `json:"resolver" yaml:"resolver"`
+	Values   []string `json:"values,omitempty" yaml:"values,omitempty"`
+	Error    string   `json:"error,omitempty" yaml:"error,omitempty"`
+	Matches  bool     `json:"matches" yaml:"matches"`
 }
 
 type Report struct {
-	Name      string           `json:"name"`
-	Type      string           `json:"type"`
-	Baseline  string           `json:"baseline"`
-	Expected  []string         `json:"expected"`
-	Resolvers []ResolverResult `json:"resolvers"`
-	Healthy   int              `json:"healthy"`
-	Total     int              `json:"total"`
+	SchemaVersion string           `json:"schema_version" yaml:"schema_version"`
+	Name          string           `json:"name" yaml:"name"`
+	Type          string           `json:"type" yaml:"type"`
+	Baseline      string           `json:"baseline" yaml:"baseline"`
+	Expected      []string         `json:"expected" yaml:"expected"`
+	Resolvers     []ResolverResult `json:"resolvers" yaml:"resolvers"`
+	Healthy       int              `json:"healthy" yaml:"healthy"`
+	Total         int              `json:"total" yaml:"total"`
 }
 
 func Run(ctx context.Context, baseline string, resolvers []string, name, rrType string) (Report, error) {
@@ -63,12 +66,13 @@ func run(ctx context.Context, query queryFunc, baseline string, resolvers []stri
 		}
 	}
 	return Report{
-		Name:      name,
-		Type:      rrType,
-		Baseline:  base.Resolver,
-		Expected:  base.Values,
-		Resolvers: out,
-		Healthy:   healthy,
-		Total:     len(out),
+		SchemaVersion: reportcontract.SchemaVersion,
+		Name:          strings.TrimSpace(name),
+		Type:          strings.ToUpper(strings.TrimSpace(rrType)),
+		Baseline:      base.Resolver,
+		Expected:      base.Values,
+		Resolvers:     out,
+		Healthy:       healthy,
+		Total:         len(out),
 	}, nil
 }

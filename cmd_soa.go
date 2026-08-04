@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 func cmdSOA(args []string) {
@@ -15,9 +16,14 @@ func cmdSOA(args []string) {
 	fs := flag.NewFlagSet("soa", flag.ExitOnError)
 	resolver := fs.String("resolver", defaultResolver(), "DNS resolver to query")
 	jsonOut := fs.Bool("json", false, "emit JSON")
+	yamlOut := fs.Bool("yaml", false, "emit YAML")
 	_ = fs.Parse(args)
 	if len(fs.Args()) != 1 {
-		fatal("usage: dnsops soa <zone> [--resolver IP:PORT] [--json]")
+		fatal("usage: dnsops soa <zone> [--resolver IP:PORT] [--json|--yaml]")
+	}
+	format, err := resolveOutputFormat(*jsonOut, *yamlOut)
+	if err != nil {
+		fatal(err.Error())
 	}
 	zone := fs.Arg(0)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -27,11 +33,17 @@ func cmdSOA(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	if *jsonOut {
-		printJSON(struct {
-			Resolver string           `json:"resolver"`
-			SOA      rawdns.SOAResult `json:"soa"`
-		}{Resolver: dnsquery.NormalizeResolver(*resolver), SOA: soa})
+	report := struct {
+		SchemaVersion string           `json:"schema_version" yaml:"schema_version"`
+		Resolver      string           `json:"resolver" yaml:"resolver"`
+		SOA           rawdns.SOAResult `json:"soa" yaml:"soa"`
+	}{SchemaVersion: reportcontract.SchemaVersion, Resolver: dnsquery.NormalizeResolver(*resolver), SOA: soa}
+	if format == outputJSON {
+		printJSON(report)
+		return
+	}
+	if format == outputYAML {
+		printYAML(report)
 		return
 	}
 	fmt.Printf("%s  SOA\n", soa.Zone)

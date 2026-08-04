@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/expiry"
+	"github.com/systeampl/dnsops/internal/expiry"
 )
 
 func cmdExpiry(args []string) {
@@ -23,6 +23,12 @@ func cmdExpiry(args []string) {
 	if len(fs.Args()) == 0 && *input == "" {
 		fatal("usage: dnsops expiry <domain> [domain...] [--input path] [--warn-days 60] [--critical-days 14] [--json|--yaml|--prom]")
 	}
+	if *warnDays < 0 || *criticalDays < 0 {
+		fatal("--warn-days and --critical-days must be >= 0")
+	}
+	if *criticalDays > *warnDays {
+		fatal("--critical-days cannot be greater than --warn-days")
+	}
 	format, err := resolveStructuredOutput(*jsonOut, *yamlOut, *promOut)
 	if err != nil {
 		fatal(err.Error())
@@ -31,29 +37,20 @@ func cmdExpiry(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	reports := make([]expiry.Report, 0, len(domains))
-	hadErr := false
-	for _, domain := range domains {
+	reports := runTargets(domains, 20*time.Second, func(ctx context.Context, domain string) expiry.Report {
 		rep, err := expiry.Lookup(ctx, nil, domain, *warnDays, *criticalDays)
 		if err != nil {
-			hadErr = true
-			if format != outputRaw {
-				reports = append(reports, expiry.Report{
-					Domain:   strings.TrimSpace(domain),
-					Severity: "error",
-					RDAPURL:  "https://rdap.org/domain/" + strings.TrimSpace(domain),
-					Error:    err.Error(),
-				})
-				continue
+			if rep.Domain == "" {
+				rep.Domain = strings.TrimSpace(domain)
 			}
-			fmt.Printf("%s  error  %v\n", domain, err)
-			continue
+			rep.Severity = "error"
+			rep.Error = err.Error()
 		}
-		reports = append(reports, rep)
-		if rep.Severity == "critical" {
+		return rep
+	})
+	hadErr := false
+	for _, rep := range reports {
+		if rep.Severity == "critical" || rep.Severity == "error" {
 			hadErr = true
 		}
 	}
@@ -79,6 +76,10 @@ func cmdExpiry(args []string) {
 	}
 	for _, rep := range reports {
 		fmt.Printf("%s\n", rep.Domain)
+		if rep.Error != "" {
+			fmt.Printf("  error: %s\n\n", rep.Error)
+			continue
+		}
 		if rep.Registrar != "" {
 			fmt.Printf("  registrar: %s\n", rep.Registrar)
 		}

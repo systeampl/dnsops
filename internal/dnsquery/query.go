@@ -8,16 +8,19 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsaddr"
+	"github.com/systeampl/dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/reportcontract"
 )
 
 var supportedTypes = []string{"A", "AAAA", "CNAME", "MX", "NS", "TXT"}
 
 type Result struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Resolver string   `json:"resolver"`
-	Values   []string `json:"values"`
+	SchemaVersion string   `json:"schema_version" yaml:"schema_version"`
+	Name          string   `json:"name" yaml:"name"`
+	Type          string   `json:"type" yaml:"type"`
+	Resolver      string   `json:"resolver" yaml:"resolver"`
+	Values        []string `json:"values" yaml:"values"`
 }
 
 func SupportedTypes() []string {
@@ -27,7 +30,11 @@ func SupportedTypes() []string {
 }
 
 func NormalizeResolver(addr string) string {
-	return normalizeResolver(addr)
+	normalized, err := dnsaddr.Normalize(addr)
+	if err != nil {
+		return strings.TrimSpace(addr)
+	}
+	return normalized
 }
 
 func Query(ctx context.Context, resolverAddr, name, rrType string) (Result, error) {
@@ -39,12 +46,16 @@ func Query(ctx context.Context, resolverAddr, name, rrType string) (Result, erro
 	if name == "" {
 		return Result{}, fmt.Errorf("name is required")
 	}
-	resolverAddr = normalizeResolver(resolverAddr)
+	normalizedResolver, normalizeErr := dnsaddr.Normalize(resolverAddr)
+	if normalizeErr != nil {
+		return Result{}, normalizeErr
+	}
+	resolverAddr = normalizedResolver
 	resolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 5 * time.Second}
-			return d.DialContext(ctx, "udp", resolverAddr)
+			return d.DialContext(ctx, network, resolverAddr)
 		},
 	}
 
@@ -63,7 +74,7 @@ func Query(ctx context.Context, resolverAddr, name, rrType string) (Result, erro
 			for _, rec := range records {
 				values = append(values, rec.Data)
 			}
-			slices.Sort(values)
+			values = canonicalValues(rrType, values)
 		}
 	case "MX":
 		values, err = lookupMX(ctx, resolver, name)
@@ -79,22 +90,12 @@ func Query(ctx context.Context, resolverAddr, name, rrType string) (Result, erro
 		return Result{}, err
 	}
 	return Result{
-		Name:     name,
-		Type:     rrType,
-		Resolver: resolverAddr,
-		Values:   values,
+		SchemaVersion: reportcontract.SchemaVersion,
+		Name:          name,
+		Type:          rrType,
+		Resolver:      resolverAddr,
+		Values:        values,
 	}, nil
-}
-
-func normalizeResolver(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return "1.1.1.1:53"
-	}
-	if _, _, err := net.SplitHostPort(addr); err == nil {
-		return addr
-	}
-	return net.JoinHostPort(addr, "53")
 }
 
 func lookupIPs(ctx context.Context, r *net.Resolver, network, name string) ([]string, error) {
@@ -117,7 +118,7 @@ func lookupMX(ctx context.Context, r *net.Resolver, name string) ([]string, erro
 	}
 	out := make([]string, 0, len(mxs))
 	for _, mx := range mxs {
-		out = append(out, fmt.Sprintf("%d %s", mx.Pref, mx.Host))
+		out = append(out, fmt.Sprintf("%d %s", mx.Pref, strings.ToLower(strings.TrimSuffix(mx.Host, "."))))
 	}
 	slices.Sort(out)
 	return out, nil
@@ -130,8 +131,20 @@ func lookupNS(ctx context.Context, r *net.Resolver, name string) ([]string, erro
 	}
 	out := make([]string, 0, len(nss))
 	for _, ns := range nss {
-		out = append(out, ns.Host)
+		out = append(out, strings.ToLower(strings.TrimSuffix(ns.Host, ".")))
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+func canonicalValues(rrType string, values []string) []string {
+	out := append([]string(nil), values...)
+	switch strings.ToUpper(rrType) {
+	case "CNAME", "NS", "PTR":
+		for i := range out {
+			out[i] = strings.ToLower(strings.TrimSuffix(out[i], "."))
+		}
+	}
+	slices.Sort(out)
+	return out
 }

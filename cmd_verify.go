@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"dnsops/internal/verify"
+	"github.com/systeampl/dnsops/internal/verify"
 )
 
 func cmdVerify(args []string) {

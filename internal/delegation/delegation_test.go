@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"dnsops/internal/dnsquery"
-	"dnsops/internal/rawdns"
+	"github.com/systeampl/dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/rawdns"
 )
 
 func TestSOASerialConsistent(t *testing.T) {
@@ -77,6 +77,37 @@ func TestMajorityNS(t *testing.T) {
 	want := []string{"ns1.example.net", "ns2.example.net"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("majorityNS() = %v, want %v", got, want)
+	}
+}
+
+func TestParentNSChecksMustAllAgree(t *testing.T) {
+	expected := []string{"ns1.example.net", "ns2.example.net"}
+	checks := []NSCheck{
+		{NS: []string{"ns2.example.net", "ns1.example.net"}},
+		{NS: []string{"ns1.example.net", "ns2.example.net"}},
+	}
+	if !nsChecksConsistent(checks, expected) {
+		t.Fatal("matching parent delegation answers should be consistent")
+	}
+	checks[1].Error = "timeout"
+	if nsChecksConsistent(checks, expected) {
+		t.Fatal("an unreachable parent nameserver should make the delegation inconsistent")
+	}
+}
+
+func TestGlueForRequiresGlueFromEveryParent(t *testing.T) {
+	checks := []NSCheck{
+		{NS: []string{"ns1.example.com"}, GlueByNS: map[string][]string{"ns1.example.com": {"192.0.2.1"}}},
+		{NS: []string{"ns1.example.com"}, GlueByNS: map[string][]string{"ns1.example.com": {"192.0.2.1"}}},
+	}
+	glue, complete := glueFor(checks, "NS1.EXAMPLE.COM.")
+	if !complete || !reflect.DeepEqual(glue, []string{"192.0.2.1"}) {
+		t.Fatalf("glueFor() = %v, %v", glue, complete)
+	}
+	delete(checks[1].GlueByNS, "ns1.example.com")
+	_, complete = glueFor(checks, "ns1.example.com")
+	if complete {
+		t.Fatal("glue missing from one parent should be incomplete")
 	}
 }
 

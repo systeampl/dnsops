@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"dnsops/internal/dnsquery"
+	"github.com/systeampl/dnsops/internal/dnsquery"
 )
 
 func TestCountSPFLookups(t *testing.T) {

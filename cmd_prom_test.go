@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"dnsops/internal/dnssec"
-	"dnsops/internal/expiry"
-	"dnsops/internal/mailcheck"
-	"dnsops/internal/verify"
+	"github.com/systeampl/dnsops/internal/dnssec"
+	"github.com/systeampl/dnsops/internal/expiry"
+	"github.com/systeampl/dnsops/internal/mailcheck"
+	"github.com/systeampl/dnsops/internal/verify"
 )
 
 func captureStdout(t *testing.T, fn func()) string {
